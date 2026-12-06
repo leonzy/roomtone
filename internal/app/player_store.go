@@ -241,13 +241,16 @@ func playerRow(p player.Player) database.PlayerRow {
 // Format / SampleRate / BitRate 只用于 signal_path 诊断；解码仍由 ffmpeg
 // 按实际文件处理，不参与组内格式协商。
 type songTrackInfo struct {
-	Title      string
-	Path       string
-	URL        string
-	Duration   float64
-	Format     string
-	SampleRate int
-	BitRate    int
+	CueSourcePath   string
+	CueStartSeconds float64
+	CueEndSeconds   float64
+	Title           string
+	Path            string
+	URL             string
+	Duration        float64
+	Format          string
+	SampleRate      int
+	BitRate         int
 	// Artist / Album / ArtworkPath 设备屏显元数据（RAOP DMAP / RAAT
 	// update_transport），不参与解码与协商。
 	Artist      string
@@ -268,6 +271,9 @@ func (r songTrackResolver) ResolveTrack(ctx context.Context, songID int64) (play
 	}
 	t := player.Track{
 		SongID:      songID,
+		IsCue:       info.CueSourcePath != "",
+		CueStart:    time.Duration(info.CueStartSeconds * float64(time.Second)),
+		CueEnd:      time.Duration(info.CueEndSeconds * float64(time.Second)),
 		Title:       info.Title,
 		Path:        info.Path,
 		Duration:    time.Duration(info.Duration * float64(time.Second)),

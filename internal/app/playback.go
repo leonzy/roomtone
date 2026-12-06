@@ -97,13 +97,16 @@ func (a *App) initPlayback() {
 			return songTrackInfo{}, err
 		}
 		return songTrackInfo{
-			Title:      song.Title,
-			Path:       song.FilePath,
-			URL:        song.URL,
-			Duration:   song.Duration,
-			Format:     song.Format,
-			SampleRate: song.SampleRate,
-			BitRate:    song.BitRate,
+			Title:           song.Title,
+			CueSourcePath:   song.CueSourcePath,
+			CueStartSeconds: song.CueStartSeconds,
+			CueEndSeconds:   song.CueEndSeconds,
+			Path:            song.FilePath,
+			URL:             song.URL,
+			Duration:        song.Duration,
+			Format:          song.Format,
+			SampleRate:      song.SampleRate,
+			BitRate:         song.BitRate,
 			// 屏显元数据：扫描期已解析（内嵌标签优先，外部封面文件兑底），
 			// 取不到就是空串，设备端据此清屏。
 			Artist:      song.Artist,

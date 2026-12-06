@@ -56,6 +56,14 @@ func (f *FFmpegDecoderFactory) Open(ctx context.Context, track player.Track, sta
 		return nil, fmt.Errorf("song %d has no playable source", track.SongID)
 	}
 
+	if track.IsCue {
+		if track.CueStart < 0 || track.CueEnd < 0 || (track.CueEnd > 0 && track.CueEnd <= track.CueStart) {
+			return nil, fmt.Errorf("song %d has invalid CUE bounds", track.SongID)
+		}
+		if length := cueDuration(track); length > 0 && startAt >= length {
+			return eofDecoder{}, nil
+		}
+	}
 	cmd := exec.CommandContext(ctx, path, decoderArgs(track, startAt, format)...)
 	// 独立进程组：ctx 取消时 CommandContext 只 kill 父进程，
 	// ffmpeg 自己 fork 的子进程会变孤儿继续吃 CPU。
@@ -85,14 +93,23 @@ func (f *FFmpegDecoderFactory) Open(ctx context.Context, track player.Track, sta
 // only packages the decoded source channels and its independent stereo mix.
 func decoderArgs(track player.Track, startAt time.Duration, format sink.Format) []string {
 	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error"}
-	if startAt > 0 {
-		args = append(args, "-ss", fmt.Sprintf("%.3f", startAt.Seconds()))
+	sourceStart := max(startAt, 0)
+	if track.IsCue {
+		sourceStart += track.CueStart
+	}
+	if sourceStart > 0 {
+		args = append(args, "-ss", fmt.Sprintf("%.6f", sourceStart.Seconds()))
 	}
 	if track.RemoteURL != "" {
 		// 远程 URL：不落盘，直连。ffmpeg 只支持 HTTP/HTTPS 代理。
 		args = append(args, "-reconnect", "1", "-reconnect_streamed", "1", "-i", track.RemoteURL)
 	} else {
 		args = append(args, "-i", track.Path)
+	}
+	if track.IsCue {
+		if length := cueDuration(track); length > 0 {
+			args = append(args, "-t", fmt.Sprintf("%.6f", max(time.Duration(0), length-max(startAt, 0)).Seconds()))
+		}
 	}
 	if format.Channels == player.SurroundPCMChannels {
 		// The unnamed nine-channel pan preserves discrete channels including 6.1
@@ -190,3 +207,17 @@ func fileExists(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && !st.IsDir()
 }
+
+// A final CUE track may omit its end; use the scanned track duration if known.
+func cueDuration(track player.Track) time.Duration {
+	if track.CueEnd > track.CueStart {
+		return track.CueEnd - track.CueStart
+	}
+	return track.Duration
+}
+
+type eofDecoder struct{}
+
+func (eofDecoder) Read([]byte) (int, error) { return 0, io.EOF }
+func (eofDecoder) Err() error               { return nil }
+func (eofDecoder) Close() error             { return nil }

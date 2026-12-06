@@ -18,6 +18,10 @@ type Track struct {
 	Title    string
 	Path     string
 	Duration time.Duration
+	// CUE segments share a source file; offsets are absolute within that file.
+	IsCue    bool
+	CueStart time.Duration
+	CueEnd   time.Duration
 	// RemoteURL 远程歌曲直接交给 ffmpeg，不落盘。
 	RemoteURL string
 	// Format / SampleRate / BitRate 源文件格式，仅用于 signal_path 诊断。

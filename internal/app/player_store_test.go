@@ -52,3 +52,16 @@ func TestSongTrackResolverRemoteURL(t *testing.T) {
 }
 
 var _ player.TrackResolver = songTrackResolver{}
+
+func TestSongTrackResolverPreservesCueSegment(t *testing.T) {
+	r := songTrackResolver{get: func(context.Context, int64) (songTrackInfo, error) {
+		return songTrackInfo{Path: "CDImage.wav", Title: "second", Duration: 2.5, CueSourcePath: "album.cue", CueStartSeconds: 10.25, CueEndSeconds: 12.75}, nil
+	}}
+	track, err := r.ResolveTrack(context.Background(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !track.IsCue || track.CueStart != 10250*time.Millisecond || track.CueEnd != 12750*time.Millisecond || track.Duration != 2500*time.Millisecond {
+		t.Fatalf("CUE segment lost: %+v", track)
+	}
+}
