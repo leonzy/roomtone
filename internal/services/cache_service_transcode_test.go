@@ -3,6 +3,7 @@ package services
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"songloft/internal/models"
@@ -268,5 +269,31 @@ func TestFindTranscodedFile(t *testing.T) {
 	// 不同 bitrate 应 miss
 	if _, ok := cs.FindTranscodedFile(song, "mp3", 320, -1, false); ok {
 		t.Error("FindTranscodedFile should miss for different bitrate")
+	}
+}
+
+func TestCueCacheDoesNotReuseOldPacketRoundedRepresentation(t *testing.T) {
+	cs := newTestCacheService(t.TempDir(), "", "")
+	song := &models.Song{ID: 42, Type: "local", Format: "flac", CueSourcePath: "album.cue"}
+	name := cs.transcodedFileName(song, "flac", 0, -1, false)
+	oldName := strings.Replace(name, "cue2.", "", 1)
+	if name == oldName {
+		t.Fatal("CUE cache has no boundary revision")
+	}
+	dir, _ := cs.getCachePath(song.ID, "")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, oldName), []byte("old rounded segment"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cs.FindTranscodedFile(song, "flac", 0, -1, false); ok {
+		t.Fatal("old CUE audio reused")
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("new exact segment"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cs.FindTranscodedFile(song, "flac", 0, -1, false); !ok {
+		t.Fatal("new CUE cache not reusable")
 	}
 }

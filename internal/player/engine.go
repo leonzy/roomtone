@@ -1380,6 +1380,12 @@ func (e *Engine) runDelegated(ctx context.Context, startAt time.Duration) {
 		position = 0
 		e.mu.Lock()
 		advanced := e.queue.Next(true)
+		if advanced {
+			// Publish queue cursor, song identity and track-relative position atomically.
+			// A pull renderer may spend seconds preparing the next representation.
+			nextID, _ := e.queue.CurrentSong()
+			_ = e.transport.Load(nextID, 0)
+		}
 		e.mu.Unlock()
 		if !advanced {
 			e.mu.Lock()

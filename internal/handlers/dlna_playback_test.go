@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -131,5 +132,61 @@ func TestDLNAChannelHTTPResponseIsRoutedAndSeekable(t *testing.T) {
 	}
 	if bytes.Equal(paths["left"], paths["right"]) || bytes.Equal(paths["left"], paths["stereo"]) {
 		t.Fatal("channel request served original audio")
+	}
+}
+
+func TestDLNACueSegmentsDoNotServeNeighbouringTracks(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcm := make([]byte, 3*44100*4)
+	for frame := 0; frame < 3*44100; frame++ {
+		value := uint16(1000 * (frame/44100 + 1))
+		binary.LittleEndian.PutUint16(pcm[frame*4:], value)
+		binary.LittleEndian.PutUint16(pcm[frame*4+2:], value)
+	}
+	for _, format := range []string{"wav", "flac"} {
+		t.Run(format, func(t *testing.T) {
+			src := filepath.Join(t.TempDir(), "album."+format)
+			cmd := exec.Command(ffmpeg, "-v", "error", "-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "pipe:0", src)
+			cmd.Stdin = bytes.NewReader(pcm)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("fixture %v %s", err, out)
+			}
+			h, repo, _ := newSeekTestHandler(t, ffmpeg)
+			for part := 0; part < 3; part++ {
+				end := float64(part + 1)
+				if part == 2 {
+					end = 0
+				}
+				id := seedSong(t, repo, &models.Song{Type: models.TypeLocal, Title: strconv.Itoa(part), FilePath: src, Format: format, Duration: 1, CueSourcePath: "album.cue", CueStartSeconds: float64(part), CueEndSeconds: end})
+				r := httptest.NewRequest("GET", "/play?format="+format, nil)
+				route := chi.NewRouteContext()
+				route.URLParams.Add("id", strconv.FormatInt(id, 10))
+				r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, route))
+				w := httptest.NewRecorder()
+				h.GetSongPlay(w, WithDLNAPlayback(r))
+				if w.Code != 200 {
+					t.Fatalf("%d %s", w.Code, w.Body.String())
+				}
+				decode := exec.Command(ffmpeg, "-v", "error", "-i", "pipe:0", "-f", "s16le", "pipe:1")
+				decode.Stdin = bytes.NewReader(w.Body.Bytes())
+				samples, err := decode.Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				expected := pcm[part*44100*4 : (part+1)*44100*4]
+				if !bytes.Equal(samples, expected) {
+					t.Fatalf("DLNA %s part %d decoded %d frames; want exactly %d frames of its own audio", format, part, len(samples)/4, len(expected)/4)
+				}
+				r.Header.Set("Range", "bytes=100-199")
+				w = httptest.NewRecorder()
+				h.GetSongPlay(w, WithDLNAPlayback(r))
+				if w.Code != 206 {
+					t.Fatal("CUE range failed", w.Code)
+				}
+			}
+		})
 	}
 }

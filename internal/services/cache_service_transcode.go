@@ -269,65 +269,44 @@ func (c *CacheService) doTranscode(ctx context.Context, srcPath string, song *mo
 // runFFmpeg 调用 ffmpeg 执行转码。
 // trackIndex >= 0 时抽取指定音轨（-map 0:a:N，songloft-org/songloft#298）。
 // CUE track（song.CueStartSeconds/CueEndSeconds > 0）时使用 input seek（-ss 在 -i 之前）
-// 提取对应时间段，同格式时 stream copy 免重编码。
+// 按采样边界提取对应时间段；CUE 即使同格式也解码，避免包边界带入相邻曲目。
 // normalize 为 true 时插入 -af loudnorm 滤镜均衡音量（songloft-org/songloft#315）。
 func (c *CacheService) runFFmpeg(ctx context.Context, srcPath, dstPath string, song *models.Song, targetFormat string, bitrate, trackIndex int, normalize bool, channelMode ...string) error {
 	isCue := song != nil && song.CueSourcePath != ""
 	hasCueTiming := isCue && (song.CueStartSeconds > 0 || song.CueEndSeconds > 0)
+	var cueDuration float64
+	if isCue {
+		cueDuration = song.Duration
+		if song.CueEndSeconds > song.CueStartSeconds {
+			cueDuration = song.CueEndSeconds - song.CueStartSeconds
+		}
+	}
 
 	var args []string
 
 	// CUE track: -ss 放在 -i 之前使用 input seek（O(1) 性能）
 	if hasCueTiming {
-		args = append(args, "-ss", fmt.Sprintf("%.3f", song.CueStartSeconds))
+		args = append(args, "-ss", fmt.Sprintf("%.6f", song.CueStartSeconds))
 	}
 
-	if (trackIndex >= 0 || strings.EqualFold(filepath.Ext(srcPath), ".aac")) && NormalizeFormat(targetFormat) == "m4a" && !normalize && channelRoute(channelMode) == "" {
+	if (trackIndex >= 0 || strings.EqualFold(filepath.Ext(srcPath), ".aac")) && NormalizeFormat(targetFormat) == "m4a" && !isCue && !normalize && channelRoute(channelMode) == "" {
 		args = append(args, "-i", srcPath)
-		if hasCueTiming && song.CueEndSeconds > song.CueStartSeconds {
-			args = append(args, "-t", fmt.Sprintf("%.3f", song.CueEndSeconds-song.CueStartSeconds))
-		}
 		index := trackIndex
 		if index < 0 {
 			index = 0
 		}
 		args = append(args, "-map", fmt.Sprintf("0:a:%d", index), "-c:a", "copy", "-f", "ipod", "-y", dstPath)
 	} else {
-		// CUE 同格式提取使用 stream copy 免重编码；APE 源已在上游转为 flac targetFormat
-		// normalize 需要重编码，不能使用 stream copy
-		srcFmt := NormalizeFormat(filepath.Ext(srcPath))
-		useCopy := isCue && !NeedsTranscode(srcFmt, targetFormat) && bitrate <= 0 && trackIndex < 0 && !normalize && channelRoute(channelMode) == ""
-
-		var encoder string
-		var qualityArgs []string
-		var muxer string
-		if useCopy {
-			encoder = "copy"
-			switch targetFormat {
-			case "flac":
-				muxer = "flac"
-			case "wav":
-				muxer = "wav"
-			case "mp3":
-				muxer = "mp3"
-			case "m4a":
-				muxer = "ipod"
-			case "ogg":
-				muxer = "ogg"
-			default:
-				muxer = targetFormat
-			}
-		} else {
-			var err error
-			encoder, qualityArgs, muxer, err = ffmpegArgs(targetFormat, bitrate)
-			if err != nil {
-				return err
-			}
+		// Even PCM packet copies can exceed a CUE boundary. Decode every CUE
+		// segment so -ss/-t cut at sample precision rather than packet boundaries.
+		encoder, qualityArgs, muxer, err := ffmpegArgs(targetFormat, bitrate)
+		if err != nil {
+			return err
 		}
 
 		args = append(args, "-i", srcPath)
-		if hasCueTiming && song.CueEndSeconds > song.CueStartSeconds {
-			args = append(args, "-t", fmt.Sprintf("%.3f", song.CueEndSeconds-song.CueStartSeconds))
+		if cueDuration > 0 {
+			args = append(args, "-t", fmt.Sprintf("%.6f", cueDuration))
 		}
 		if trackIndex >= 0 {
 			args = append(args, "-map", fmt.Sprintf("0:a:%d", trackIndex))
@@ -387,6 +366,10 @@ func (c *CacheService) transcodedFileName(song *models.Song, targetFormat string
 		base = idStr + "." + key + ".tc."
 	} else {
 		base = idStr + ".tc."
+	}
+	// Version the representation so older packet-rounded CUE caches are not reused.
+	if song.CueSourcePath != "" {
+		base += "cue2."
 	}
 	if normalize {
 		base += c.normalizeLoudnessTag() + "."

@@ -250,3 +250,43 @@ func TestDelegatedPauseSendsCommand(t *testing.T) {
 		t.Fatalf("state = %s, want paused", got)
 	}
 }
+
+type blockedNextCueControl struct {
+	*ctrlSink
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *blockedNextCueControl) Kind() sink.Kind { return sink.KindDLNA }
+func (c *blockedNextCueControl) Open(ctx context.Context, p sink.StreamPlan) error {
+	if p.SongID == 2 {
+		close(c.entered)
+		select {
+		case <-c.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return c.ctrlSink.Open(ctx, p)
+}
+func TestDelegatedCueAdvancePublishesOneConsistentSnapshot(t *testing.T) {
+	cs := &blockedNextCueControl{ctrlSink: newCtrlSink("dlna"), entered: make(chan struct{}), release: make(chan struct{})}
+	e := newDelegatedEngine(t, staticResolver{1: {SongID: 1, Duration: 100 * time.Millisecond, IsCue: true}, 2: {SongID: 2, Duration: time.Second, IsCue: true}})
+	defer e.Close()
+	defer close(cs.release)
+	if err := e.SetControls([]sink.Sink{cs}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Load(context.Background(), []int64{1, 2}, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-cs.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("next CUE was not loaded")
+	}
+	status := e.Status()
+	if status.SongID != 2 || status.Queue.Current != 1 || status.Position != 0 || status.State != StateLoading {
+		t.Fatalf("mixed old/new track snapshot: %+v", status)
+	}
+}
